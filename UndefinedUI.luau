@@ -23,11 +23,11 @@ local CONTAINER = getContainer()
 local TITLE_H  = 34
 local TABBAR_H = 38
 local MAX_H_RATIO = 0.5
-local PADDING_Y = 20 -- Отступы внутри вкладки (10 сверху + 10 снизу)
+local PADDING_Y = 20 -- 10 сверху + 10 снизу
 
-local EASE_OUT  = TweenInfo.new(0.35, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+local EASE_OUT  = TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
 local EASE_IN   = TweenInfo.new(0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
-local EASE_BOTH = TweenInfo.new(0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+local EASE_BOTH = TweenInfo.new(0.2, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
 
 local Colors = {
     WindowBg     = Color3.fromRGB(18, 18, 24),
@@ -70,7 +70,7 @@ local function ensureNotifications()
     local Stack = Instance.new("Frame")
     Stack.AnchorPoint = Vector2.new(0.5, 0)
     Stack.Position = UDim2.new(0.5, 0, 0.68, 0)
-    Stack.Size = UDim2.new(0, 380, 0, 0)
+    Stack.Size = UDim2.new(0, 300, 0, 0) -- Сделал поуже
     Stack.AutomaticSize = Enum.AutomaticSize.Y
     Stack.BackgroundTransparency = 1
     Stack.Parent = Gui
@@ -99,11 +99,8 @@ local function ensureNotifications()
     local function Notify(title, text, accent, duration)
         if not Gui or not Gui.Parent then return end
         
-        -- 100% защита от строки вместо цвета
         local isValidColor = pcall(function() return accent.R + accent.G + accent.B end)
-        if not isValidColor then
-            accent = Color3.fromRGB(255, 255, 255)
-        end
+        if not isValidColor then accent = Color3.fromRGB(255, 255, 255) end
         if type(duration) ~= "number" then duration = 4 end
         
         playSound()
@@ -202,14 +199,7 @@ local function ensureNotifications()
         end)
     end
 
-    Notifications = {
-        Notify = Notify,
-        Destroy = function()
-            if Gui then Gui:Destroy() end
-            if Sound then Sound:Destroy() end
-            Notifications = nil
-        end,
-    }
+    Notifications = { Notify = Notify }
     return Notifications
 end
 
@@ -346,21 +336,16 @@ function ElementMethods:AddToggle(id, opts)
         local isOpen = false
         local Settings = setmetatable({ Frame = inner, _layoutCounter = 0 }, { __index = ElementMethods })
 
-        local function updateHeight()
-            if not isOpen then return end
-            local h = sLayout.AbsoluteContentSize.Y + 16
-            if h <= 16 then h = 40 end
-            clip.Size = UDim2.new(1, 0, 0, h)
-        end
-
-        sLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(updateHeight)
-
         gearBtn.MouseButton1Click:Connect(function()
             isOpen = not isOpen
             if isOpen then
-                updateHeight()
+                -- Ждем 1 кадр, чтобы высота точно посчиталась
+                task.wait()
+                local h = sLayout.AbsoluteContentSize.Y + 16 -- 8+8
+                if h <= 16 then h = 40 end
+                TweenService:Create(clip, EASE_OUT, { Size = UDim2.new(1, 0, 0, h) }):Play()
             else
-                clip.Size = UDim2.new(1, 0, 0, 0)
+                TweenService:Create(clip, EASE_IN, { Size = UDim2.new(1, 0, 0, 0) }):Play()
             end
             TweenService:Create(gearBtn, EASE_BOTH, {
                 TextColor3 = isOpen and Colors.Accent or Colors.Subtext,
@@ -615,7 +600,8 @@ function UndefinedUI:CreateWindow(options)
     options = options or {}
     local notifs = ensureNotifications()
 
-    local WindowWidth = 420
+    -- Уменьшенная ширина (по умолчанию 280, как в оригинале)
+    local WindowWidth = 280
     if options.Width then WindowWidth = options.Width end
 
     local WindowPos = options.Position or UDim2.new(0.5, 0, 0.5, 0)
@@ -638,7 +624,7 @@ function UndefinedUI:CreateWindow(options)
     local Window = Instance.new("Frame")
     Window.AnchorPoint = Vector2.new(0.5, 0.5)
     Window.Position = WindowPos
-    Window.Size = UDim2.new(0, WindowWidth, 0, TITLE_H + TABBAR_H) -- Старт с нулевым контентом
+    Window.Size = UDim2.new(0, WindowWidth, 0, TITLE_H + TABBAR_H + 1) -- Стартуем компактно
     Window.BackgroundColor3 = Colors.WindowBg
     Window.BorderSizePixel = 0
     Window.Active = true
@@ -784,17 +770,15 @@ function UndefinedUI:CreateWindow(options)
         if isCollapsed then return end
 
         task.spawn(function()
+            -- Ждем 1 кадр, чтобы UIListLayout успел пересчитать высоту
+            task.wait()
+            
             local tab = W.currentTab
             if not tab or not tab.Frame.Visible then return end
 
-            -- Ждем 1 кадр, чтобы CanvasSize точно обновился
-            if tab.Frame.CanvasSize.Y.Offset <= 0 then
-                RunService.Heartbeat:Wait()
-            end
-
-            -- Берем высоту из CanvasSize (он автоматически учитывает Padding)
-            local contentActual = tab.Frame.CanvasSize.Y.Offset
-            if contentActual <= 0 then contentActual = 60 end
+            -- Берем ИДЕАЛЬНУЮ высоту из UIListLayout (он всегда точный)
+            local contentActual = tab.Layout.AbsoluteContentSize.Y + PADDING_Y
+            if contentActual <= PADDING_Y then contentActual = 60 end
 
             local vp = workspace.CurrentCamera.ViewportSize
             local maxWinH     = vp.Y * MAX_H_RATIO
@@ -827,7 +811,7 @@ function UndefinedUI:CreateWindow(options)
                 goal.Position = UDim2.new(0, finalCX, 0, finalCY)
             end
 
-            currentTween = TweenService:Create(Window, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), goal)
+            currentTween = TweenService:Create(Window, EASE_OUT, goal)
             currentTween:Play()
         end)
     end
@@ -849,9 +833,9 @@ function UndefinedUI:CreateWindow(options)
             }):Play()
         end
 
-        -- Слушаем изменение CanvasSize (срабатывает при добавлении/удалении элементов)
-        if not tab._canvasConn then
-            tab._canvasConn = tab.Frame:GetPropertyChangedSignal("CanvasSize"):Connect(function()
+        -- Слушаем изменение высоты контента внутри вкладки
+        if not tab._layoutConn then
+            tab._layoutConn = tab.Layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
                 if W.currentTab == tab then
                     refreshSize()
                 end
@@ -969,7 +953,11 @@ function UndefinedUI:CreateWindow(options)
 end
 
 function UndefinedUI:DestroyAll()
-    if Notifications then Notifications.Destroy() end
+    if Notifications then 
+        -- Уничтожаем уведомления при выходе
+        local notifGui = CONTAINER:FindFirstChild("UndefinedUI_Notifs")
+        if notifGui then notifGui:Destroy() end
+    end
 end
 
 return UndefinedUI
