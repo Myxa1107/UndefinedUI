@@ -1,46 +1,41 @@
 --[[
-    UndefinedUI — clean modern Roblox UI library
+    UndefinedUI v2
     ------------------------------------------------------------------
-    Features:
-      CreateWindow, CreateTab, AddToggle, AddButton, AddSlider, AddKeybind
-      Toggle:CreateSettings() — per-toggle settings panel
-      Built-in notifications (stacking, with sound)
-      Draggable (screen-clamped), minimizable, closable window
-      Uses gethui() if available
+    Новое в этой версии:
+      • Вкладки сверху (горизонтальная панель, авто-скролл при переполнении)
+      • Авто-высота окна: подстраивается под контент активной вкладки
+      • Лимит высоты = 50% экрана, дальше — скролл внутри вкладки
+      • Плавные твеены при смене вкладки / открытии настроек / добавлении элементов
+      • Всё лежит в gethui(), окно нельзя вытащить за края экрана
+      • Уведомления со звуком и стакингом
+      • Синтаксис совместим: Toggle:CreateSettings() работает
 
-    Usage:
-        local UndefinedUI = loadstring(game:HttpGet("..."))()
+    API:
+        local UndefinedUI = loadstring(game:HttpGet("URL"))()
+        local Window = UndefinedUI:CreateWindow({ Title = "...", Width = 420 })
+        local Tab    = Window:CreateTab("Main")
 
-        local Window = UndefinedUI:CreateWindow({
-            Title = "My UI",
-            Size = UDim2.new(0, 400, 0, 300),
-            ToggleKeybind = Enum.KeyCode.RightShift,
-        })
+        local t = Tab:AddToggle("Id", { Text = "...", Default = false, Callback = fn })
+        Tab:AddButton("Id", { Text = "...", Callback = fn })
+        Tab:AddSlider("Id", { Text = "...", Min = 0, Max = 10, Decimals = 1, Callback = fn })
+        Tab:AddKeybind("Id", { Text = "...", Default = Enum.KeyCode.F, Mode = "Toggle"|"Hold", Callback = fn })
 
-        local Tab = Window:CreateTab("Main")
-
-        local t = Tab:AddToggle("MyToggle", {
-            Text = "Enable Something",
-            Default = false,
-            Callback = function(Value) print(Value) end,
-        })
-
-        t:CreateSettings():AddSlider("Level", {
-            Text = "Level", Min = 0, Max = 10, Default = 5,
-            Callback = function(v) print(v) end,
-        })
+        -- Вложенные настройки у тогла:
+        t:CreateSettings():AddSlider("Lvl", { Text = "Уровень", Min = 1, Max = 100 })
 ]]
 
 local UndefinedUI = {}
 UndefinedUI.__index = UndefinedUI
 
--- Services
-local Players           = game:GetService("Players")
-local TweenService      = game:GetService("TweenService")
-local UserInputService  = game:GetService("UserInputService")
-local SoundService      = game:GetService("SoundService")
-local LP                = Players.LocalPlayer
+-- ─── Сервисы ─────────────────────────────────────────────────────────
+local Players          = game:GetService("Players")
+local TweenService     = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local SoundService     = game:GetService("SoundService")
+local RunService       = game:GetService("RunService")
+local LP               = Players.LocalPlayer
 
+-- ─── Контейнер (gethui / CoreGui / PlayerGui) ────────────────────────
 local function getContainer()
     local ok, hui = pcall(function() return gethui and gethui() end)
     if ok and hui then return hui end
@@ -48,8 +43,12 @@ local function getContainer()
     if ok2 and cg then return cg end
     return LP:WaitForChild("PlayerGui")
 end
-
 local CONTAINER = getContainer()
+
+-- ─── Константы ───────────────────────────────────────────────────────
+local TITLE_H  = 34   -- высота заголовка
+local TABBAR_H = 38   -- высота панели вкладок
+local MAX_H_RATIO = 0.5  -- окно не выше 50% экрана
 
 local EASE_OUT  = TweenInfo.new(0.35, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
 local EASE_IN   = TweenInfo.new(0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
@@ -79,7 +78,7 @@ local Colors = {
 }
 
 --------------------------------------------------------------------
--- 🔔 Notifications (shared, created lazily)
+-- 🔔 Уведомления (создаются лениво, один раз)
 --------------------------------------------------------------------
 local Notifications
 local function ensureNotifications()
@@ -234,7 +233,7 @@ local function ensureNotifications()
 end
 
 --------------------------------------------------------------------
--- 🧱 Shared element methods (Tab & Settings both use these)
+-- 🧱 Общие методы для Tab и Settings
 --------------------------------------------------------------------
 local ElementMethods = {}
 
@@ -243,7 +242,7 @@ function ElementMethods:_nextOrder()
     return self._layoutCounter
 end
 
--- Toggle ----------------------------------------------------------
+-- Тоггл ----------------------------------------------------------
 function ElementMethods:AddToggle(id, opts)
     opts = opts or {}
     local state = opts.Default or false
@@ -365,36 +364,16 @@ function ElementMethods:AddToggle(id, opts)
         sPad.PaddingRight = UDim.new(0, 8)
         sPad.Parent = inner
 
-        local isOpen, animating = false, false
-
+        local isOpen = false
         local Settings = setmetatable({ Frame = inner, _layoutCounter = 0 }, { __index = ElementMethods })
-
-        sLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
-            if isOpen and not animating then
-                local h = inner.AbsoluteSize.Y
-                if h > 0 then clip.Size = UDim2.new(1, 0, 0, h) end
-            end
-        end)
 
         gearBtn.MouseButton1Click:Connect(function()
             isOpen = not isOpen
             if isOpen then
-                animating = true
-                task.defer(function()
-                    local h = inner.AbsoluteSize.Y
-                    if h > 0 then
-                        local tw = TweenService:Create(clip, EASE_OUT, { Size = UDim2.new(1, 0, 0, h) })
-                        tw.Completed:Once(function() animating = false end)
-                        tw:Play()
-                    else
-                        animating = false
-                    end
-                end)
+                local h = inner.AbsoluteSize.Y
+                clip.Size = UDim2.new(1, 0, 0, h)
             else
-                animating = true
-                local tw = TweenService:Create(clip, EASE_IN, { Size = UDim2.new(1, 0, 0, 0) })
-                tw.Completed:Once(function() animating = false end)
-                tw:Play()
+                clip.Size = UDim2.new(1, 0, 0, 0)
             end
             TweenService:Create(gearBtn, EASE_BOTH, {
                 TextColor3 = isOpen and Colors.Accent or Colors.Subtext,
@@ -407,7 +386,7 @@ function ElementMethods:AddToggle(id, opts)
     return Toggle
 end
 
--- Button ----------------------------------------------------------
+-- Кнопка --------------------------------------------------------
 function ElementMethods:AddButton(id, opts)
     opts = opts or {}
     local holder = Instance.new("TextButton")
@@ -435,14 +414,14 @@ function ElementMethods:AddButton(id, opts)
     return holder
 end
 
--- Slider ----------------------------------------------------------
+-- Слайдер -------------------------------------------------------
 function ElementMethods:AddSlider(id, opts)
     opts = opts or {}
-    local min       = opts.Min or 0
-    local max       = opts.Max or 100
-    local default   = opts.Default or min
-    local decimals  = opts.Decimals or 0
-    local cb        = opts.Callback
+    local min      = opts.Min or 0
+    local max      = opts.Max or 100
+    local default  = opts.Default or min
+    local decimals = opts.Decimals or 0
+    local cb       = opts.Callback
 
     local holder = Instance.new("Frame")
     holder.Size = UDim2.new(1, 0, 0, 52)
@@ -512,9 +491,7 @@ function ElementMethods:AddSlider(id, opts)
     local dragging = false
 
     local function round(v)
-        if decimals == 0 then
-            return math.floor(v + 0.5)
-        end
+        if decimals == 0 then return math.floor(v + 0.5) end
         local m = 10 ^ decimals
         return math.floor(v * m + 0.5) / m
     end
@@ -529,7 +506,7 @@ function ElementMethods:AddSlider(id, opts)
     end
 
     local function setFromX(xAbs)
-        local rel = (xAbs - barBg.AbsolutePosition.X) / barBg.AbsoluteSize.X
+        local rel = (xAbs - barBg.AbsolutePosition.X) / math.max(barBg.AbsoluteSize.X, 1)
         rel = math.clamp(rel, 0, 1)
         setValue(min + (max - min) * rel, true)
     end
@@ -554,15 +531,14 @@ function ElementMethods:AddSlider(id, opts)
     local Slider = { Value = round(default) }
     function Slider:Set(v) setValue(v, true) end
     function Slider:Get() return Slider.Value end
-
     return Slider
 end
 
--- Keybind ---------------------------------------------------------
+-- Кейбинд -------------------------------------------------------
 function ElementMethods:AddKeybind(id, opts)
     opts = opts or {}
     local key  = opts.Default or Enum.KeyCode.E
-    local mode = opts.Mode or "Toggle" -- "Toggle" or "Hold"
+    local mode = opts.Mode or "Toggle"
     local cb   = opts.Callback
 
     local holder = Instance.new("Frame")
@@ -598,9 +574,9 @@ function ElementMethods:AddKeybind(id, opts)
     keyBtn.Parent = holder
     Instance.new("UICorner", keyBtn).CornerRadius = UDim.new(0, 5)
 
-    local listening = false
+    local listening  = false
     local toggleState = false
-    local held = false
+    local held       = false
 
     keyBtn.MouseButton1Click:Connect(function()
         listening = true
@@ -623,7 +599,7 @@ function ElementMethods:AddKeybind(id, opts)
         if input.KeyCode == key and not held then
             held = true
             if mode == "Hold" then
-                if cb then pcall(cb, key, true) end
+                if cb then pcall(cb, true) end
             else
                 toggleState = not toggleState
                 if cb then pcall(cb, toggleState) end
@@ -634,7 +610,7 @@ function ElementMethods:AddKeybind(id, opts)
     UserInputService.InputEnded:Connect(function(input)
         if input.KeyCode == key then
             held = false
-            if mode == "Hold" and cb then pcall(cb, key, false) end
+            if mode == "Hold" and cb then pcall(cb, false) end
         end
     end)
 
@@ -649,21 +625,28 @@ function ElementMethods:AddKeybind(id, opts)
 end
 
 --------------------------------------------------------------------
--- 🪟 Window
+-- 🪟 Окно
 --------------------------------------------------------------------
 function UndefinedUI:CreateWindow(options)
     options = options or {}
     local notifs = ensureNotifications()
 
-    local WindowSize = options.Size or UDim2.new(0, 420, 0, 300)
-    local WindowPos  = options.Position or UDim2.new(0.5, 0, 0.5, 0)
-    local TitleText  = options.Title or "UndefinedUI"
-    local ToggleKey  = options.ToggleKeybind
+    -- Ширина
+    local WindowWidth = 420
+    if options.Width then
+        WindowWidth = options.Width
+    elseif options.Size and options.Size.X.Offset > 0 then
+        WindowWidth = options.Size.X.Offset
+    end
 
-    local W = { Tabs = {} }
+    local WindowPos = options.Position or UDim2.new(0.5, 0, 0.5, 0)
+    local TitleText = options.Title or "UndefinedUI"
+    local ToggleKey = options.ToggleKeybind
+
+    local W = { Tabs = {}, _destroyed = false }
     W.Notify = notifs.Notify
 
-    -- GUI
+    -- ─── GUI ────────────────────────────────────────────────────
     local GUI = Instance.new("ScreenGui")
     GUI.Name = "UndefinedUI"
     GUI.ResetOnSpawn = false
@@ -672,11 +655,11 @@ function UndefinedUI:CreateWindow(options)
     GUI.Parent = CONTAINER
     W.GUI = GUI
 
-    -- Window
+    -- ─── Окно ───────────────────────────────────────────────────
     local Window = Instance.new("Frame")
     Window.AnchorPoint = Vector2.new(0.5, 0.5)
     Window.Position = WindowPos
-    Window.Size = UDim2.new(0, 0, 0, 0)
+    Window.Size = UDim2.new(0, 0, 0, 0)  -- стартуем с нуля
     Window.BackgroundColor3 = Colors.WindowBg
     Window.BorderSizePixel = 0
     Window.Active = true
@@ -691,9 +674,9 @@ function UndefinedUI:CreateWindow(options)
     Stroke.Transparency = 0.2
     Stroke.Parent = Window
 
-    -- Title bar
+    -- ─── Заголовок ──────────────────────────────────────────────
     local TitleBar = Instance.new("Frame")
-    TitleBar.Size = UDim2.new(1, 0, 0, 34)
+    TitleBar.Size = UDim2.new(1, 0, 0, TITLE_H)
     TitleBar.BackgroundColor3 = Colors.TitleBar
     TitleBar.BorderSizePixel = 0
     TitleBar.Parent = Window
@@ -745,35 +728,52 @@ function UndefinedUI:CreateWindow(options)
     MinBtn.Parent = TitleBar
     Instance.new("UICorner", MinBtn).CornerRadius = UDim.new(0, 5)
 
-    -- Tab bar
-    local TabBar = Instance.new("Frame")
-    TabBar.Position = UDim2.new(0, 0, 0, 34)
-    TabBar.Size = UDim2.new(0, 110, 1, -34)
+    -- ─── Панель вкладок (сверху, горизонтальный скролл) ────────
+    local TabBar = Instance.new("ScrollingFrame")
+    TabBar.Name = "TabBar"
+    TabBar.Position = UDim2.new(0, 0, 0, TITLE_H)
+    TabBar.Size = UDim2.new(1, 0, 0, TABBAR_H)
     TabBar.BackgroundColor3 = Colors.TabBar
     TabBar.BorderSizePixel = 0
+    TabBar.ScrollBarThickness = 0
+    TabBar.ScrollingDirection = Enum.ScrollingDirection.X
+    TabBar.AutomaticCanvasSize = Enum.AutomaticSize.X
+    TabBar.CanvasSize = UDim2.new(0, 0, 0, 0)
     TabBar.Parent = Window
 
     local TabList = Instance.new("UIListLayout")
+    TabList.FillDirection = Enum.FillDirection.Horizontal
     TabList.Padding = UDim.new(0, 4)
     TabList.SortOrder = Enum.SortOrder.LayoutOrder
+    TabList.VerticalAlignment = Enum.VerticalAlignment.Center
     TabList.Parent = TabBar
 
     local TabPad = Instance.new("UIPadding")
-    TabPad.PaddingTop = UDim.new(0, 8)
+    TabPad.PaddingTop = UDim.new(0, 6)
+    TabPad.PaddingBottom = UDim.new(0, 6)
     TabPad.PaddingLeft = UDim.new(0, 8)
     TabPad.PaddingRight = UDim.new(0, 8)
     TabPad.Parent = TabBar
 
-    -- Content
+    -- Разделитель под таб-баром
+    local Divider = Instance.new("Frame")
+    Divider.Position = UDim2.new(0, 0, 0, TITLE_H + TABBAR_H)
+    Divider.Size = UDim2.new(1, 0, 0, 1)
+    Divider.BackgroundColor3 = Colors.Stroke
+    Divider.BackgroundTransparency = 0.5
+    Divider.BorderSizePixel = 0
+    Divider.Parent = Window
+
+    -- ─── Контент ────────────────────────────────────────────────
     local Content = Instance.new("Frame")
-    Content.Position = UDim2.new(0, 110, 0, 34)
-    Content.Size = UDim2.new(1, -110, 1, -34)
+    Content.Position = UDim2.new(0, 0, 0, TITLE_H + TABBAR_H)
+    Content.Size = UDim2.new(1, 0, 1, -(TITLE_H + TABBAR_H))
     Content.BackgroundColor3 = Colors.Content
     Content.BorderSizePixel = 0
     Content.Parent = Window
     W.Content = Content
 
-    -- Drag
+    -- ─── Драг окна (с ограничением краёв) ───────────────────────
     local dragging, dragStart, startPos
     TitleBar.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
@@ -789,8 +789,10 @@ function UndefinedUI:CreateWindow(options)
             local absSize = Window.AbsoluteSize
             local newX = (startPos.X.Scale * vpSize.X) + startPos.X.Offset + delta.X
             local newY = (startPos.Y.Scale * vpSize.Y) + startPos.Y.Offset + delta.Y
-            local minX, maxX = absSize.X / 2, math.max(absSize.X / 2, vpSize.X - absSize.X / 2)
-            local minY, maxY = absSize.Y / 2, math.max(absSize.Y / 2, vpSize.Y - absSize.Y / 2)
+            local minX = absSize.X / 2
+            local maxX = math.max(minX, vpSize.X - absSize.X / 2)
+            local minY = absSize.Y / 2
+            local maxY = math.max(minY, vpSize.Y - absSize.Y / 2)
             newX = math.clamp(newX, minX, maxX)
             newY = math.clamp(newY, minY, maxY)
             Window.Position = UDim2.new(0, newX, 0, newY)
@@ -802,28 +804,127 @@ function UndefinedUI:CreateWindow(options)
         end
     end)
 
-    -- Minimize
-    local isCollapsed = false
-    local fullSize      = UDim2.new(WindowSize.X.Scale, WindowSize.X.Offset, WindowSize.Y.Scale, WindowSize.Y.Offset)
-    local collapsedSize = UDim2.new(WindowSize.X.Scale, WindowSize.X.Offset, 0, 34)
+    -- ─── Авто-высота ────────────────────────────────────────────
+    local isCollapsed   = false
+    local refreshQueued = false
+    local currentTween  = nil
+    local canvasConn    = nil
 
+    local function refreshSize()
+        if isCollapsed or refreshQueued then return end
+        refreshQueued = true
+
+        task.defer(function()
+            refreshQueued = false
+            local tab = W.currentTab
+            if not tab or not tab.Frame.Visible then return end
+
+            -- ждём один кадр если canvas ещё не посчитан
+            local canvasH = tab.Frame.CanvasSize.Y.Offset
+            if canvasH <= 0 then
+                RunService.Heartbeat:Wait()
+                canvasH = tab.Frame.CanvasSize.Y.Offset
+            end
+
+            local contentActual = canvasH > 0 and canvasH or 50
+            local vp = workspace.CurrentCamera.ViewportSize
+            local maxWinH     = vp.Y * MAX_H_RATIO
+            local maxContentH = math.max(maxWinH - TITLE_H - TABBAR_H, 20)
+            local contentH    = math.clamp(contentActual, 20, maxContentH)
+
+            local finalW = WindowWidth
+            local finalH = TITLE_H + TABBAR_H + contentH
+            local targetSize = UDim2.new(0, finalW, 0, finalH)
+
+            -- позиция с учётом клэмпа (сохраняем текущий центр)
+            local absPos  = Window.AbsolutePosition
+            local absSize = Window.AbsoluteSize
+            local curCX   = absPos.X + absSize.X / 2
+            local curCY   = absPos.Y + absSize.Y / 2
+            local finalCX = math.clamp(curCX, finalW / 2, math.max(finalW / 2, vp.X - finalW / 2))
+            local finalCY = math.clamp(curCY, finalH / 2, math.max(finalH / 2, vp.Y - finalH / 2))
+
+            -- не твееним если уже там
+            if math.abs(absSize.Y - finalH) < 1.5 and math.abs(absSize.X - finalW) < 1.5 then
+                return
+            end
+
+            if currentTween then
+                pcall(function() currentTween:Cancel() end)
+                currentTween = nil
+            end
+
+            local needPos = math.abs(curCX - finalCX) > 0.5 or math.abs(curCY - finalCY) > 0.5
+            local goal = { Size = targetSize }
+            if needPos then
+                goal.Position = UDim2.new(0, finalCX, 0, finalCY)
+            end
+
+            currentTween = TweenService:Create(Window, TweenInfo.new(0.35, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), goal)
+            currentTween:Play()
+        end)
+    end
+
+    -- ─── Смена вкладки ─────────────────────────────────────────
+    local function selectTab(tab)
+        if W.currentTab == tab then return end
+        if W.currentTab then
+            W.currentTab.Frame.Visible = false
+        end
+        if canvasConn then
+            canvasConn:Disconnect()
+            canvasConn = nil
+        end
+
+        W.currentTab = tab
+        tab.Frame.Visible = true
+
+        -- слушаем изменения размера canvas у активной вкладки
+        canvasConn = tab.Frame:GetPropertyChangedSignal("CanvasSize"):Connect(function()
+            refreshSize()
+        end)
+
+        for _, t in ipairs(W.Tabs) do
+            local active = (t == tab)
+            TweenService:Create(t.Button, EASE_BOTH, {
+                BackgroundColor3 = active and Colors.Element or Colors.TabBtnOff,
+                TextColor3       = active and Colors.Text   or Colors.Subtext,
+            }):Play()
+        end
+
+        refreshSize()
+    end
+
+    -- ─── Свернуть/развернуть ───────────────────────────────────
     MinBtn.MouseButton1Click:Connect(function()
         isCollapsed = not isCollapsed
-        TweenService:Create(Window, EASE_OUT, {
-            Size = isCollapsed and collapsedSize or fullSize,
-        }):Play()
-        TabBar.Visible = not isCollapsed
-        Content.Visible = not isCollapsed
-        MinBtn.Text = isCollapsed and "▢" or "—"
+        if isCollapsed then
+            -- сохраняем текущую высоту
+            local curH = Window.AbsoluteSize.Y
+            W._expandedH = curH
+            TweenService:Create(Window, EASE_OUT, {
+                Size = UDim2.new(0, WindowWidth, 0, TITLE_H),
+            }):Play()
+            TabBar.Visible  = false
+            Content.Visible = false
+            Divider.Visible = false
+            MinBtn.Text = "▢"
+        else
+            TabBar.Visible  = true
+            Content.Visible = true
+            Divider.Visible = true
+            MinBtn.Text = "—"
+            refreshSize()
+        end
     end)
 
-    -- Close
+    -- ─── Закрыть ───────────────────────────────────────────────
     CloseBtn.MouseButton1Click:Connect(function()
         if options.OnClose then pcall(options.OnClose) end
         W:Destroy()
     end)
 
-    -- Hide/show hotkey
+    -- ─── Хоткей показа/скрытия ─────────────────────────────────
     if ToggleKey then
         UserInputService.InputBegan:Connect(function(input, gpe)
             if gpe then return end
@@ -833,17 +934,28 @@ function UndefinedUI:CreateWindow(options)
         end)
     end
 
-    -- Appearance animation
-    TweenService:Create(Window, TweenInfo.new(0.55, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
-        Size = fullSize,
-    }):Play()
+    -- ─── Реагируем на изменение размера экрана ─────────────────
+    workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+        refreshSize()
+    end)
 
+    -- ─── Стартовая анимация: проявляем заголовок ───────────────
+    task.spawn(function()
+        TweenService:Create(Window, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+            Size = UDim2.new(0, WindowWidth, 0, TITLE_H),
+        }):Play()
+    end)
+
+    -- ─── Destroy ───────────────────────────────────────────────
     function W:Destroy()
         if self._destroyed then return end
         self._destroyed = true
+        if currentTween then pcall(function() currentTween:Cancel() end) end
+        if canvasConn then canvasConn:Disconnect() end
         if self.GUI then self.GUI:Destroy() end
     end
 
+    -- ─── CreateTab ─────────────────────────────────────────────
     function W:CreateTab(name)
         local TabFrame = Instance.new("ScrollingFrame")
         TabFrame.Size = UDim2.new(1, 0, 1, 0)
@@ -853,6 +965,7 @@ function UndefinedUI:CreateWindow(options)
         TabFrame.ScrollBarImageColor3 = Colors.Stroke
         TabFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
         TabFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
+        TabFrame.ScrollingDirection = Enum.ScrollingDirection.Y
         TabFrame.Visible = false
         TabFrame.Parent = Content
 
@@ -868,22 +981,25 @@ function UndefinedUI:CreateWindow(options)
         pad.PaddingRight = UDim.new(0, 10)
         pad.Parent = TabFrame
 
+        -- кнопка вкладки
         local TabBtn = Instance.new("TextButton")
-        TabBtn.Size = UDim2.new(1, 0, 0, 28)
+        TabBtn.Size = UDim2.new(0, 0, 0, 26)
+        TabBtn.AutomaticSize = Enum.AutomaticSize.X
         TabBtn.BackgroundColor3 = Colors.TabBtnOff
         TabBtn.Text = name
         TabBtn.TextColor3 = Colors.Subtext
         TabBtn.Font = Enum.Font.GothamMedium
         TabBtn.TextSize = 12
-        TabBtn.TextXAlignment = Enum.TextXAlignment.Left
+        TabBtn.TextXAlignment = Enum.TextXAlignment.Center
         TabBtn.BorderSizePixel = 0
         TabBtn.AutoButtonColor = false
         TabBtn.Parent = TabBar
         Instance.new("UICorner", TabBtn).CornerRadius = UDim.new(0, 6)
 
-        local tabPad = Instance.new("UIPadding")
-        tabPad.PaddingLeft = UDim.new(0, 8)
-        tabPad.Parent = TabBtn
+        local btnPad = Instance.new("UIPadding")
+        btnPad.PaddingLeft = UDim.new(0, 12)
+        btnPad.PaddingRight = UDim.new(0, 12)
+        btnPad.Parent = TabBtn
 
         local Tab = setmetatable({
             Frame = TabFrame,
@@ -891,24 +1007,10 @@ function UndefinedUI:CreateWindow(options)
             _layoutCounter = 0,
         }, { __index = ElementMethods })
 
-        local function select()
-            for _, t in ipairs(W.Tabs) do
-                t.Frame.Visible = false
-                TweenService:Create(t.Button, EASE_BOTH, {
-                    BackgroundColor3 = Colors.TabBtnOff,
-                    TextColor3 = Colors.Subtext,
-                }):Play()
-            end
-            TabFrame.Visible = true
-            TweenService:Create(TabBtn, EASE_BOTH, {
-                BackgroundColor3 = Colors.Element,
-                TextColor3 = Colors.Text,
-            }):Play()
-        end
+        TabBtn.MouseButton1Click:Connect(function() selectTab(Tab) end)
 
-        TabBtn.MouseButton1Click:Connect(select)
         table.insert(W.Tabs, Tab)
-        if #W.Tabs == 1 then select() end
+        if #W.Tabs == 1 then selectTab(Tab) end
         return Tab
     end
 
@@ -916,7 +1018,7 @@ function UndefinedUI:CreateWindow(options)
 end
 
 --------------------------------------------------------------------
--- Global cleanup
+-- Глобальная очистка
 --------------------------------------------------------------------
 function UndefinedUI:DestroyAll()
     if Notifications then Notifications.Destroy() end
