@@ -98,8 +98,14 @@ local function ensureNotifications()
 
     local function Notify(title, text, accent, duration)
         if not Gui or not Gui.Parent then return end
-        if typeof(accent) ~= "Color3" then accent = Colors.Accent end
-        duration = duration or 4
+        
+        -- 100% защита от строки вместо цвета
+        local isValidColor = pcall(function() return accent.R + accent.G + accent.B end)
+        if not isValidColor then
+            accent = Color3.fromRGB(255, 255, 255)
+        end
+        if type(duration) ~= "number" then duration = 4 end
+        
         playSound()
         order += 1
 
@@ -139,7 +145,7 @@ local function ensureNotifications()
         titleLbl.Size = UDim2.new(1, 0, 0, 0)
         titleLbl.AutomaticSize = Enum.AutomaticSize.Y
         titleLbl.BackgroundTransparency = 1
-        titleLbl.Text = title
+        titleLbl.Text = tostring(title)
         titleLbl.TextColor3 = accent
         titleLbl.Font = Enum.Font.GothamBold
         titleLbl.TextSize = 14
@@ -340,23 +346,19 @@ function ElementMethods:AddToggle(id, opts)
         local isOpen = false
         local Settings = setmetatable({ Frame = inner, _layoutCounter = 0 }, { __index = ElementMethods })
 
-        local function getRealHeight()
-            return sLayout.AbsoluteContentSize.Y + 16 -- 8 top + 8 bottom
+        local function updateHeight()
+            if not isOpen then return end
+            local h = sLayout.AbsoluteContentSize.Y + 16
+            if h <= 16 then h = 40 end
+            clip.Size = UDim2.new(1, 0, 0, h)
         end
 
-        -- Автоматически обновляем высоту клипа при добавлении новых элементов
-        sLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
-            if isOpen then
-                clip.Size = UDim2.new(1, 0, 0, getRealHeight())
-            end
-        end)
+        sLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(updateHeight)
 
         gearBtn.MouseButton1Click:Connect(function()
             isOpen = not isOpen
             if isOpen then
-                local h = getRealHeight()
-                if h == 0 then h = 40 end
-                clip.Size = UDim2.new(1, 0, 0, h)
+                updateHeight()
             else
                 clip.Size = UDim2.new(1, 0, 0, 0)
             end
@@ -636,8 +638,7 @@ function UndefinedUI:CreateWindow(options)
     local Window = Instance.new("Frame")
     Window.AnchorPoint = Vector2.new(0.5, 0.5)
     Window.Position = WindowPos
-    -- Стартуем сразу с нормального размера, чтобы UIListLayout посчитал высоту
-    Window.Size = UDim2.new(0, WindowWidth, 0, TITLE_H + TABBAR_H + 100)
+    Window.Size = UDim2.new(0, WindowWidth, 0, TITLE_H + TABBAR_H) -- Старт с нулевым контентом
     Window.BackgroundColor3 = Colors.WindowBg
     Window.BorderSizePixel = 0
     Window.Active = true
@@ -775,27 +776,25 @@ function UndefinedUI:CreateWindow(options)
         end
     end)
 
-    -- Авто-высота
-    local isCollapsed   = false
-    local refreshQueued = false
-    local currentTween  = nil
+    -- ─── Авто-высота ────────────────────────────────────────────
+    local isCollapsed = false
+    local currentTween = nil
 
     local function refreshSize()
-        if isCollapsed or refreshQueued then return end
-        refreshQueued = true
+        if isCollapsed then return end
 
-        task.delay(0.05, function()
-            refreshQueued = false
+        task.spawn(function()
             local tab = W.currentTab
             if not tab or not tab.Frame.Visible then return end
 
-            -- Берем высоту из Layout (самый надежный способ)
-            local contentActual = tab.Layout.AbsoluteContentSize.Y + PADDING_Y
-            if contentActual <= PADDING_Y then
-                -- fallback на CanvasSize
-                contentActual = tab.Frame.CanvasSize.Y.Offset
+            -- Ждем 1 кадр, чтобы CanvasSize точно обновился
+            if tab.Frame.CanvasSize.Y.Offset <= 0 then
+                RunService.Heartbeat:Wait()
             end
-            if contentActual <= PADDING_Y then contentActual = 60 end
+
+            -- Берем высоту из CanvasSize (он автоматически учитывает Padding)
+            local contentActual = tab.Frame.CanvasSize.Y.Offset
+            if contentActual <= 0 then contentActual = 60 end
 
             local vp = workspace.CurrentCamera.ViewportSize
             local maxWinH     = vp.Y * MAX_H_RATIO
@@ -828,7 +827,7 @@ function UndefinedUI:CreateWindow(options)
                 goal.Position = UDim2.new(0, finalCX, 0, finalCY)
             end
 
-            currentTween = TweenService:Create(Window, EASE_OUT, goal)
+            currentTween = TweenService:Create(Window, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), goal)
             currentTween:Play()
         end)
     end
@@ -848,6 +847,15 @@ function UndefinedUI:CreateWindow(options)
                 BackgroundColor3 = active and Colors.Element or Colors.TabBtnOff,
                 TextColor3       = active and Colors.Text   or Colors.Subtext,
             }):Play()
+        end
+
+        -- Слушаем изменение CanvasSize (срабатывает при добавлении/удалении элементов)
+        if not tab._canvasConn then
+            tab._canvasConn = tab.Frame:GetPropertyChangedSignal("CanvasSize"):Connect(function()
+                if W.currentTab == tab then
+                    refreshSize()
+                end
+            end)
         end
 
         refreshSize()
@@ -946,13 +954,6 @@ function UndefinedUI:CreateWindow(options)
             _layoutCounter = 0,
         }, { __index = ElementMethods })
 
-        -- Слушаем изменение высоты элементов и авто-рескейлим окно
-        layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
-            if W.currentTab == Tab then
-                refreshSize()
-            end
-        end)
-
         TabBtn.MouseButton1Click:Connect(function() selectTab(Tab) end)
 
         table.insert(W.Tabs, Tab)
@@ -960,7 +961,6 @@ function UndefinedUI:CreateWindow(options)
         return Tab
     end
 
-    -- Принудительный первый ресайз
     task.defer(function()
         if W.Tabs[1] then selectTab(W.Tabs[1]) end
     end)
